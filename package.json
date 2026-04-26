@@ -1,0 +1,25 @@
+{
+  "name": "sanguo-arcade-game",
+  "version": "1.0.0",
+  "description": "街机三国类型横版动作闯关游戏",
+  "main": "index.html",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "phaser": "^3.80.1"
+  },
+  "devDependencies": {
+    "vite": "^5.2.0"
+  },
+  "keywords": [
+    "phaser",
+    "game",
+    "arcade",
+    "sanguo"
+  ],
+  "author": "",
+  "license": "MIT"
+}
