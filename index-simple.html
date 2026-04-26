@@ -1,0 +1,1300 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>街机三国 - 横版动作闯关</title>
+  <script src="https://cdn.jsdelivr.net/npm/phaser@3.80.1/dist/phaser.min.js"></script>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+    
+    body {
+      background: #000;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      min-height: 100vh;
+      font-family: 'Microsoft YaHei', sans-serif;
+      overflow: hidden;
+    }
+    
+    #game-container {
+      position: relative;
+      width: 1280px;
+      height: 720px;
+      border: 2px solid #4a4a4a;
+      box-shadow: 0 0 30px rgba(255, 150, 0, 0.3);
+    }
+    
+    canvas {
+      display: block;
+    }
+  </style>
+</head>
+<body>
+  <div id="game-container"></div>
+
+  <script>
+    // ==================== Player 角色类 ====================
+    class Player extends Phaser.Physics.Arcade.Sprite {
+      constructor(scene, x, y, characterClass = 'warrior') {
+        super(scene, x, y, 'player');
+        scene.add.existing(this);
+        scene.physics.add.existing(this);
+
+        this.characterClass = characterClass;
+        this.initStats();
+
+        this.setCollideWorldBounds(true);
+        this.setBounce(0.2);
+        this.setScale(2);
+
+        this.isAttacking = false;
+        this.isJumping = false;
+        this.facing = 'right';
+        this.comboCount = 0;
+        this.lastAttackTime = 0;
+        this.comboTimeout = 1000;
+
+        this.maxHealth = this.health;
+        this.maxMana = this.mana;
+      }
+
+      initStats() {
+        const stats = {
+          warrior: {
+            health: 200, mana: 50, attack: 25, defense: 20,
+            speed: 180, attackRange: 80, attackCooldown: 400
+          },
+          mage: {
+            health: 100, mana: 200, attack: 35, defense: 10,
+            speed: 160, attackRange: 200, attackCooldown: 600
+          },
+          archer: {
+            health: 120, mana: 100, attack: 30, defense: 12,
+            speed: 220, attackRange: 250, attackCooldown: 500
+          }
+        };
+
+        const classStats = stats[this.characterClass] || stats.warrior;
+        Object.assign(this, classStats);
+      }
+
+      move(direction) {
+        if (this.isAttacking) return;
+
+        if (direction === 'left') {
+          this.setVelocityX(-this.speed);
+          this.flipX = true;
+          this.facing = 'left';
+          if (!this.isJumping) {
+            this.anims.play('left', true);
+          }
+        } else if (direction === 'right') {
+          this.setVelocityX(this.speed);
+          this.flipX = false;
+          this.facing = 'right';
+          if (!this.isJumping) {
+            this.anims.play('right', true);
+          }
+        } else {
+          this.setVelocityX(0);
+          if (!this.isJumping && !this.isAttacking) {
+            this.anims.play('turn');
+          }
+        }
+      }
+
+      jump() {
+        if (this.body.touching.down) {
+          this.setVelocityY(-500);
+          this.isJumping = true;
+        }
+      }
+
+      attack(targets, attackCallback) {
+        const now = Date.now();
+        
+        if (this.isAttacking) return false;
+        if (now - this.lastAttackTime < this.attackCooldown) return false;
+
+        this.isAttacking = true;
+        this.lastAttackTime = now;
+
+        if (now - this.lastAttackTime > this.comboTimeout) {
+          this.comboCount = 0;
+        }
+        this.comboCount++;
+
+        this.anims.play('attack', true);
+
+        const comboMultiplier = 1 + (this.comboCount * 0.2);
+        const damage = Math.floor(this.attack * comboMultiplier);
+
+        const attackDir = this.facing === 'right' ? 1 : -1;
+
+        targets.forEach(target => {
+          const distance = Phaser.Math.Distance.Between(
+            this.x, this.y, target.x, target.y
+          );
+
+          const sameDir = (attackDir > 0 && target.x > this.x) || 
+                          (attackDir < 0 && target.x < this.x);
+
+          if (distance < this.attackRange && sameDir) {
+            if (attackCallback) {
+              attackCallback(target, damage, this);
+            }
+            this.showAttackEffect(target);
+          }
+        });
+
+        this.showCombo();
+
+        this.scene.time.delayedCall(200, () => {
+          this.isAttacking = false;
+        });
+
+        return true;
+      }
+
+      useSkill(skillIndex, targets, skillCallback) {
+        if (this.mana < 20) return false;
+
+        this.mana -= 20;
+        this.isAttacking = true;
+
+        const skillDamage = this.attack * 2;
+        const skillRange = this.attackRange * 1.5;
+
+        targets.forEach(target => {
+          const distance = Phaser.Math.Distance.Between(this.x, this.y, target.x, target.y);
+          if (distance < skillRange) {
+            if (skillCallback) {
+              skillCallback(target, skillDamage, this);
+            }
+            this.showSkillEffect(target, skillIndex);
+          }
+        });
+
+        this.scene.time.delayedCall(500, () => {
+          this.isAttacking = false;
+        });
+
+        return true;
+      }
+
+      takeDamage(damage) {
+        const actualDamage = Math.max(1, damage - this.defense);
+        this.health = Math.max(0, this.health - actualDamage);
+
+        this.setTint(0xff0000);
+        this.scene.time.delayedCall(100, () => {
+          this.clearTint();
+        });
+
+        this.showDamageNumber(actualDamage, 'damage');
+
+        return this.health <= 0;
+      }
+
+      showAttackEffect(target) {
+        const effect = this.scene.add.sprite(target.x, target.y, 'player');
+        effect.setScale(1.5);
+        effect.setAlpha(0.7);
+        effect.setTint(0xffff00);
+
+        this.scene.tweens.add({
+          targets: effect,
+          alpha: 0,
+          scale: 2,
+          duration: 200,
+          onComplete: () => { effect.destroy(); }
+        });
+      }
+
+      showSkillEffect(target, skillIndex) {
+        const colors = [0xff6600, 0x00ffff, 0xff00ff];
+        const effect = this.scene.add.circle(
+          target.x, target.y, 50, colors[skillIndex] || 0xff6600, 0.6
+        );
+
+        this.scene.tweens.add({
+          targets: effect,
+          alpha: 0,
+          scale: 2,
+          duration: 500,
+          onComplete: () => { effect.destroy(); }
+        });
+      }
+
+      showCombo() {
+        if (this.comboCount > 1) {
+          const comboText = this.scene.add.text(
+            this.x, this.y - 60,
+            `${this.comboCount} 连击!`,
+            {
+              font: 'bold 24px Microsoft YaHei',
+              fill: '#ffcc00',
+              stroke: '#ff6600',
+              strokeThickness: 3
+            }
+          ).setOrigin(0.5);
+
+          this.scene.tweens.add({
+            targets: comboText,
+            y: comboText.y - 30,
+            alpha: 0,
+            duration: 800,
+            onComplete: () => { comboText.destroy(); }
+          });
+        }
+      }
+
+      showDamageNumber(value, type) {
+        const isHeal = type === 'heal';
+        const color = isHeal ? '#00ff00' : '#ff4444';
+        const prefix = isHeal ? '+' : '-';
+
+        const damageText = this.scene.add.text(
+          this.x + Phaser.Math.Between(-20, 20),
+          this.y - 40,
+          `${prefix}${value}`,
+          {
+            font: 'bold 20px Microsoft YaHei',
+            fill: color,
+            stroke: '#000000',
+            strokeThickness: 2
+          }
+        ).setOrigin(0.5);
+
+        this.scene.tweens.add({
+          targets: damageText,
+          y: damageText.y - 50,
+          alpha: 0,
+          duration: 1000,
+          onComplete: () => { damageText.destroy(); }
+        });
+      }
+
+      update() {
+        if (this.body.touching.down) {
+          this.isJumping = false;
+        }
+      }
+    }
+
+    // ==================== Enemy 敌人类 ====================
+    class Enemy extends Phaser.Physics.Arcade.Sprite {
+      constructor(scene, x, y, type = 'normal') {
+        super(scene, x, y, 'enemy');
+        scene.add.existing(this);
+        scene.physics.add.existing(this);
+
+        this.type = type;
+        this.initStats();
+
+        this.setCollideWorldBounds(true);
+        this.setBounce(0.1);
+        this.setScale(2);
+
+        this.isDead = false;
+        this.isAttacking = false;
+        this.facing = 'left';
+        this.state = 'idle';
+
+        this.aiTimer = 0;
+        this.aiUpdateInterval = 100;
+
+        this.setTint(this.tintColor);
+        this.anims.play('enemy_idle', true);
+      }
+
+      initStats() {
+        const stats = {
+          normal: {
+            health: 50, attack: 10, defense: 2, speed: 100,
+            attackRange: 50, detectionRange: 200, attackCooldown: 1500,
+            tintColor: 0xff6666, exp: 20, gold: 10
+          },
+          elite: {
+            health: 150, attack: 25, defense: 8, speed: 120,
+            attackRange: 60, detectionRange: 300, attackCooldown: 1200,
+            tintColor: 0x66ff66, exp: 60, gold: 30
+          },
+          boss: {
+            health: 500, attack: 50, defense: 15, speed: 80,
+            attackRange: 80, detectionRange: 400, attackCooldown: 2000,
+            tintColor: 0xff66ff, exp: 200, gold: 100
+          }
+        };
+
+        const typeStats = stats[this.type] || stats.normal;
+        Object.assign(this, typeStats);
+
+        this.maxHealth = this.health;
+        this.lastAttackTime = 0;
+      }
+
+      updateAI(player, delta) {
+        if (this.isDead) return;
+
+        this.aiTimer += delta;
+        if (this.aiTimer < this.aiUpdateInterval) return;
+        this.aiTimer = 0;
+
+        const distance = Phaser.Math.Distance.Between(
+          this.x, this.y, player.x, player.y
+        );
+
+        if (distance > this.detectionRange) {
+          this.state = 'idle';
+          this.setVelocityX(0);
+        } else if (distance > this.attackRange) {
+          this.state = 'chase';
+          this.moveTowardPlayer(player);
+        } else {
+          this.state = 'attack';
+          this.tryAttack(player);
+        }
+
+        this.updateFacing(player);
+      }
+
+      moveTowardPlayer(player) {
+        if (this.isAttacking) return;
+        if (player.x > this.x) {
+          this.setVelocityX(this.speed);
+        } else {
+          this.setVelocityX(-this.speed);
+        }
+      }
+
+      updateFacing(player) {
+        if (player.x > this.x) {
+          this.flipX = false;
+          this.facing = 'right';
+        } else {
+          this.flipX = true;
+          this.facing = 'left';
+        }
+      }
+
+      tryAttack(player) {
+        const now = Date.now();
+        if (now - this.lastAttackTime < this.attackCooldown) return;
+        if (this.isAttacking) return;
+
+        this.isAttacking = true;
+        this.lastAttackTime = now;
+        this.setVelocityX(0);
+        this.setTint(0xffff00);
+
+        this.scene.time.delayedCall(300, () => {
+          const distance = Phaser.Math.Distance.Between(
+            this.x, this.y, player.x, player.y
+          );
+
+          if (distance < this.attackRange) {
+            this.scene.events.emit('enemyAttack', player, this.attack, this);
+          }
+
+          this.clearTint();
+          this.isAttacking = false;
+        });
+      }
+
+      takeDamage(damage, attacker) {
+        if (this.isDead) return;
+
+        const actualDamage = Math.max(1, damage - this.defense);
+        this.health = Math.max(0, this.health - actualDamage);
+
+        this.setTint(0xff0000);
+        this.scene.time.delayedCall(100, () => {
+          if (!this.isDead) {
+            this.setTint(this.tintColor);
+          }
+        });
+
+        this.showDamageNumber(actualDamage);
+
+        if (this.health <= 0) {
+          this.die();
+          return { killed: true, exp: this.exp, gold: this.gold };
+        }
+
+        return { killed: false };
+      }
+
+      showDamageNumber(value) {
+        const damageText = this.scene.add.text(
+          this.x + Phaser.Math.Between(-20, 20),
+          this.y - 40,
+          `-${value}`,
+          {
+            font: 'bold 18px Microsoft YaHei',
+            fill: '#ff4444',
+            stroke: '#000000',
+            strokeThickness: 2
+          }
+        ).setOrigin(0.5);
+
+        this.scene.tweens.add({
+          targets: damageText,
+          y: damageText.y - 40,
+          alpha: 0,
+          duration: 800,
+          onComplete: () => { damageText.destroy(); }
+        });
+      }
+
+      die() {
+        this.isDead = true;
+        this.state = 'dead';
+
+        this.setTint(0x888888);
+        this.setAlpha(0.7);
+        this.setVelocityX(0);
+        this.body.enable = false;
+
+        this.scene.time.delayedCall(1000, () => {
+          this.destroy();
+        });
+      }
+    }
+
+    // ==================== BootScene ====================
+    class BootScene extends Phaser.Scene {
+      constructor() { super('BootScene'); }
+
+      preload() {
+        this.load.image('logo', 'https://labs.phaser.io/assets/sprites/phaser3-logo.png');
+      }
+
+      create() {
+        this.add.text(this.scale.width / 2, this.scale.height / 2, '加载中...', {
+          font: '32px Microsoft YaHei',
+          fill: '#ffffff'
+        }).setOrigin(0.5);
+
+        this.time.delayedCall(1000, () => {
+          this.scene.start('PreloadScene');
+        });
+      }
+    }
+
+    // ==================== PreloadScene ====================
+    class PreloadScene extends Phaser.Scene {
+      constructor() { super('PreloadScene'); }
+
+      preload() {
+        const progressBar = this.add.graphics();
+        const progressBox = this.add.graphics();
+        progressBox.fillStyle(0x222222, 0.8);
+        progressBox.fillRect(440, 320, 400, 50);
+
+        const width = this.cameras.main.width;
+        const height = this.cameras.main.height;
+        const loadingText = this.make.text({
+          x: width / 2,
+          y: height / 2 - 50,
+          text: '资源加载中...',
+          style: { font: '24px Microsoft YaHei', fill: '#ffffff' }
+        });
+        loadingText.setOrigin(0.5);
+
+        const percentText = this.make.text({
+          x: width / 2,
+          y: height / 2,
+          text: '0%',
+          style: { font: '20px Microsoft YaHei', fill: '#ffffff' }
+        });
+        percentText.setOrigin(0.5);
+
+        this.load.on('progress', (value) => {
+          percentText.setText(parseInt(value * 100) + '%');
+          progressBar.clear();
+          progressBar.fillStyle(0xffffff, 1);
+          progressBar.fillRect(450, 330, 380 * value, 30);
+        });
+
+        this.load.on('complete', () => {
+          progressBar.destroy();
+          progressBox.destroy();
+          loadingText.destroy();
+          percentText.destroy();
+        });
+
+        this.load.image('background', 'https://labs.phaser.io/assets/skies/space3.png');
+        this.load.image('ground', 'https://labs.phaser.io/assets/sprites/platform.png');
+        this.load.spritesheet('player', 'https://labs.phaser.io/assets/sprites/dude.png', {
+          frameWidth: 32, frameHeight: 48
+        });
+        this.load.spritesheet('enemy', 'https://labs.phaser.io/assets/sprites/baddie.png', {
+          frameWidth: 32, frameHeight: 32
+        });
+      }
+
+      create() {
+        this.anims.create({
+          key: 'left',
+          frames: this.anims.generateFrameNumbers('player', { start: 0, end: 3 }),
+          frameRate: 10, repeat: -1
+        });
+
+        this.anims.create({
+          key: 'turn',
+          frames: [{ key: 'player', frame: 4 }],
+          frameRate: 20
+        });
+
+        this.anims.create({
+          key: 'right',
+          frames: this.anims.generateFrameNumbers('player', { start: 5, end: 8 }),
+          frameRate: 10, repeat: -1
+        });
+
+        this.anims.create({
+          key: 'attack',
+          frames: this.anims.generateFrameNumbers('player', { start: 9, end: 12 }),
+          frameRate: 15, repeat: 0
+        });
+
+        this.anims.create({
+          key: 'enemy_idle',
+          frames: this.anims.generateFrameNumbers('enemy', { start: 0, end: 1 }),
+          frameRate: 2, repeat: -1
+        });
+
+        this.scene.start('MenuScene');
+      }
+    }
+
+    // ==================== MenuScene ====================
+    class MenuScene extends Phaser.Scene {
+      constructor() { super('MenuScene'); }
+
+      create() {
+        const background = this.add.image(this.scale.width / 2, this.scale.height / 2, 'background');
+        background.setDisplaySize(this.scale.width, this.scale.height);
+
+        const title = this.add.text(this.scale.width / 2, 150, '街机三国', {
+          font: 'bold 72px Microsoft YaHei',
+          fill: '#ffcc00',
+          stroke: '#8b4513',
+          strokeThickness: 6
+        }).setOrigin(0.5);
+
+        this.add.text(this.scale.width / 2, 230, '横版动作闯关', {
+          font: '28px Microsoft YaHei',
+          fill: '#ffffff'
+        }).setOrigin(0.5);
+
+        const startButton = this.add.text(this.scale.width / 2, 400, '开始游戏', {
+          font: 'bold 36px Microsoft YaHei',
+          fill: '#ffffff',
+          backgroundColor: '#d32f2f',
+          padding: { x: 40, y: 15 }
+        }).setOrigin(0.5).setInteractive();
+
+        startButton.on('pointerdown', () => {
+          this.game.selectedClass = 'warrior';
+          this.scene.start('GameScene');
+        });
+
+        startButton.on('pointerover', () => {
+          startButton.setStyle({ fill: '#ffcc00', backgroundColor: '#b71c1c' });
+        });
+
+        startButton.on('pointerout', () => {
+          startButton.setStyle({ fill: '#ffffff', backgroundColor: '#d32f2f' });
+        });
+
+        this.add.text(this.scale.width / 2, 500, '职业选择 (点击后直接开始)', {
+          font: 'bold 28px Microsoft YaHei',
+          fill: '#ffffff'
+        }).setOrigin(0.5);
+
+        const warriorBtn = this.createCharacterButton(300, 580, '战士', '近战输出，高血量高防御', '#ff6b6b');
+        const mageBtn = this.createCharacterButton(640, 580, '法师', '远程魔法，高爆发伤害', '#6b9fff');
+        const archerBtn = this.createCharacterButton(980, 580, '弓箭手', '远程攻击，高机动性', '#6bff9f');
+
+        warriorBtn.on('pointerdown', () => {
+          this.game.selectedClass = 'warrior';
+          this.scene.start('GameScene');
+        });
+
+        mageBtn.on('pointerdown', () => {
+          this.game.selectedClass = 'mage';
+          this.scene.start('GameScene');
+        });
+
+        archerBtn.on('pointerdown', () => {
+          this.game.selectedClass = 'archer';
+          this.scene.start('GameScene');
+        });
+
+        this.add.text(this.scale.width / 2, 680, '方向键移动 | 空格键跳跃 | J键攻击', {
+          font: '16px Microsoft YaHei',
+          fill: '#aaaaaa'
+        }).setOrigin(0.5);
+      }
+
+      createCharacterButton(x, y, name, description, color) {
+        const container = this.add.container(x, y);
+
+        const box = this.add.rectangle(0, 0, 200, 100, 
+          Phaser.Display.Color.HexStringToColor(color).color, 0.8);
+        box.setStrokeStyle(3, 0xffffff);
+
+        const nameText = this.add.text(0, -20, name, {
+          font: 'bold 24px Microsoft YaHei',
+          fill: '#ffffff'
+        }).setOrigin(0.5);
+
+        const descText = this.add.text(0, 10, description, {
+          font: '14px Microsoft YaHei',
+          fill: '#eeeeee',
+          wordWrap: { width: 180 }
+        }).setOrigin(0.5);
+
+        container.add([box, nameText, descText]);
+        container.setSize(200, 100);
+        container.setInteractive();
+
+        container.on('pointerover', () => {
+          box.setFillStyle(Phaser.Display.Color.HexStringToColor(color).color, 1);
+        });
+
+        container.on('pointerout', () => {
+          box.setFillStyle(Phaser.Display.Color.HexStringToColor(color).color, 0.8);
+        });
+
+        return container;
+      }
+    }
+
+    // ==================== GameScene ====================
+    class GameScene extends Phaser.Scene {
+      constructor() { super('GameScene'); }
+
+      create() {
+        this.player = null;
+        this.enemies = [];
+        this.level = 1;
+        this.exp = 0;
+        this.expToNextLevel = 100;
+        this.gold = 0;
+        this.score = 0;
+        this.isPaused = false;
+
+        this.keys = this.input.keyboard.addKeys({
+          left: Phaser.Input.Keyboard.KeyCodes.LEFT,
+          right: Phaser.Input.Keyboard.KeyCodes.RIGHT,
+          up: Phaser.Input.Keyboard.KeyCodes.UP,
+          down: Phaser.Input.Keyboard.KeyCodes.DOWN,
+          space: Phaser.Input.Keyboard.KeyCodes.SPACE,
+          J: Phaser.Input.Keyboard.KeyCodes.J,
+          K: Phaser.Input.Keyboard.KeyCodes.K,
+          L: Phaser.Input.Keyboard.KeyCodes.L,
+          U: Phaser.Input.Keyboard.KeyCodes.U,
+          ESC: Phaser.Input.Keyboard.KeyCodes.ESC
+        });
+
+        this.createBackground();
+        this.createGround();
+        this.createPlayer();
+        this.createEnemies();
+        this.createUI();
+        this.setupEvents();
+
+        this.skillCooldowns = [
+          { ready: true, time: 0 },
+          { ready: true, time: 2000 },
+          { ready: true, time: 3000 },
+          { ready: true, time: 5000 }
+        ];
+      }
+
+      createBackground() {
+        const bg = this.add.tileSprite(
+          0, 0, this.scale.width, this.scale.height, 'background'
+        );
+        bg.setOrigin(0, 0);
+        bg.setScrollFactor(0);
+        this.bg = bg;
+
+        this.add.text(20, 20, '街机三国 - 关卡 1', {
+          font: 'bold 20px Microsoft YaHei',
+          fill: '#ffffff',
+          stroke: '#000000',
+          strokeThickness: 3
+        }).setScrollFactor(0);
+      }
+
+      createGround() {
+        this.ground = this.physics.add.staticGroup();
+        this.ground.create(640, 680, 'ground').setScale(4).refreshBody();
+
+        this.platforms = this.physics.add.staticGroup();
+        this.platforms.create(400, 560, 'ground').setScale(1).refreshBody();
+        this.platforms.create(800, 480, 'ground').setScale(1).refreshBody();
+        this.platforms.create(1000, 560, 'ground').setScale(1).refreshBody();
+      }
+
+      createPlayer() {
+        const selectedClass = this.game.selectedClass || 'warrior';
+        this.player = new Player(this, 200, 500, selectedClass);
+
+        this.physics.add.collider(this.player, this.ground);
+        this.physics.add.collider(this.player, this.platforms);
+      }
+
+      createEnemies() {
+        const enemyTypes = ['normal', 'normal', 'normal', 'elite'];
+
+        for (let i = 0; i < 4; i++) {
+          const x = 600 + i * 150;
+          const y = 600;
+          const type = enemyTypes[i] || 'normal';
+
+          const enemy = new Enemy(this, x, y, type);
+          this.enemies.push(enemy);
+
+          this.physics.add.collider(enemy, this.ground);
+          this.physics.add.collider(enemy, this.platforms);
+        }
+
+        const boss = new Enemy(this, 1000, 500, 'boss');
+        this.enemies.push(boss);
+        this.physics.add.collider(boss, this.ground);
+        this.physics.add.collider(boss, this.platforms);
+      }
+
+      createUI() {
+        this.createHealthBar();
+        this.createManaBar();
+        this.createExpBar();
+        this.createSkillBar();
+
+        this.levelText = this.add.text(
+          this.scale.width - 50, 80,
+          `Lv.${this.level}`,
+          {
+            font: 'bold 24px Microsoft YaHei',
+            fill: '#ffcc00',
+            stroke: '#8b4513',
+            strokeThickness: 3
+          }
+        ).setOrigin(1, 0.5).setScrollFactor(0);
+
+        this.goldText = this.add.text(
+          this.scale.width - 50, 120,
+          `💰 ${this.gold}`,
+          {
+            font: 'bold 18px Microsoft YaHei',
+            fill: '#ffd700',
+            stroke: '#000000',
+            strokeThickness: 2
+          }
+        ).setOrigin(1, 0.5).setScrollFactor(0);
+
+        this.scoreText = this.add.text(
+          this.scale.width / 2, 80,
+          `分数: ${this.score}`,
+          {
+            font: 'bold 20px Microsoft YaHei',
+            fill: '#ffffff',
+            stroke: '#000000',
+            strokeThickness: 3
+          }
+        ).setOrigin(0.5).setScrollFactor(0);
+
+        this.add.text(
+          20, this.scale.height - 80,
+          '方向键: 移动 | 空格: 跳跃 | J/K/L/U: 攻击/技能 | ESC: 暂停',
+          {
+            font: '14px Microsoft YaHei',
+            fill: '#aaaaaa'
+          }
+        ).setScrollFactor(0);
+      }
+
+      createHealthBar() {
+        const bg = this.add.rectangle(50, 80, 250, 28, 0x333333);
+        bg.setOrigin(0, 0.5);
+        bg.setStrokeStyle(2, 0xffffff);
+        bg.setScrollFactor(0);
+
+        this.healthBar = this.add.rectangle(52, 80, 246, 20, 0x00ff00);
+        this.healthBar.setOrigin(0, 0.5);
+        this.healthBar.setScrollFactor(0);
+
+        this.healthText = this.add.text(175, 80, '100/100', {
+          font: 'bold 14px Microsoft YaHei',
+          fill: '#ffffff',
+          stroke: '#000000',
+          strokeThickness: 2
+        }).setOrigin(0.5).setScrollFactor(0);
+
+        this.add.text(40, 80, '生命', {
+          font: 'bold 14px Microsoft YaHei',
+          fill: '#ffffff',
+          stroke: '#000000',
+          strokeThickness: 2
+        }).setOrigin(1, 0.5).setScrollFactor(0);
+      }
+
+      createManaBar() {
+        const bg = this.add.rectangle(50, 120, 250, 20, 0x333333);
+        bg.setOrigin(0, 0.5);
+        bg.setStrokeStyle(2, 0xffffff);
+        bg.setScrollFactor(0);
+
+        this.manaBar = this.add.rectangle(52, 120, 246, 14, 0x0066ff);
+        this.manaBar.setOrigin(0, 0.5);
+        this.manaBar.setScrollFactor(0);
+
+        this.add.text(40, 120, '法力', {
+          font: 'bold 14px Microsoft YaHei',
+          fill: '#ffffff',
+          stroke: '#000000',
+          strokeThickness: 2
+        }).setOrigin(1, 0.5).setScrollFactor(0);
+      }
+
+      createExpBar() {
+        const bg = this.add.rectangle(this.scale.width - 280, 80, 200, 16, 0x333333);
+        bg.setOrigin(0, 0.5);
+        bg.setStrokeStyle(2, 0xffffff);
+        bg.setScrollFactor(0);
+
+        this.expBar = this.add.rectangle(this.scale.width - 278, 80, 196, 10, 0xffff00);
+        this.expBar.setOrigin(0, 0.5);
+        this.expBar.setScrollFactor(0);
+      }
+
+      createSkillBar() {
+        const skillSize = 60;
+        const spacing = 10;
+        const startX = 450;
+        const startY = this.scale.height - 50;
+        const keys = ['J', 'K', 'L', 'U'];
+
+        this.skillIcons = [];
+        this.skillCooldownTexts = [];
+        this.skillCooldownOverlays = [];
+
+        for (let i = 0; i < 4; i++) {
+          const x = startX + i * (skillSize + spacing);
+          const colors = [0xff6600, 0x0066ff, 0x00ff66, 0xff00ff];
+
+          const bg = this.add.rectangle(x, startY, skillSize, skillSize, 0x222222);
+          bg.setOrigin(0, 0.5);
+          bg.setStrokeStyle(2, 0x666666);
+          bg.setScrollFactor(0);
+
+          const icon = this.add.rectangle(x + 4, startY, skillSize - 8, skillSize - 8, colors[i]);
+          icon.setOrigin(0, 0.5);
+          icon.setScrollFactor(0);
+          this.skillIcons.push(icon);
+
+          this.add.text(x + skillSize / 2, startY + skillSize / 2 - 5, keys[i], {
+            font: 'bold 12px Microsoft YaHei',
+            fill: '#ffffff',
+            stroke: '#000000',
+            strokeThickness: 2
+          }).setOrigin(0.5).setScrollFactor(0);
+
+          const overlay = this.add.rectangle(x + 4, startY + (skillSize - 8) / 2, 
+            skillSize - 8, skillSize - 8, 0x000000, 0.7);
+          overlay.setOrigin(0, 1);
+          overlay.setScrollFactor(0);
+          overlay.visible = false;
+          this.skillCooldownOverlays.push(overlay);
+
+          const cdText = this.add.text(x + skillSize / 2, startY, '', {
+            font: 'bold 20px Microsoft YaHei',
+            fill: '#ffffff',
+            stroke: '#000000',
+            strokeThickness: 2
+          }).setOrigin(0.5).setScrollFactor(0);
+          cdText.visible = false;
+          this.skillCooldownTexts.push(cdText);
+        }
+      }
+
+      setupEvents() {
+        this.events.on('enemyAttack', (player, damage, enemy) => {
+          this.handleEnemyAttack(player, damage, enemy);
+        });
+      }
+
+      handlePlayerAttack() {
+        const aliveEnemies = this.enemies.filter(e => !e.isDead);
+
+        this.player.attack(aliveEnemies, (target, damage, attacker) => {
+          const result = target.takeDamage(damage, attacker);
+          if (result && result.killed) {
+            this.onEnemyKilled(target);
+          }
+        });
+      }
+
+      handlePlayerSkill(skillIndex) {
+        if (!this.skillCooldowns[skillIndex].ready) return;
+
+        const aliveEnemies = this.enemies.filter(e => !e.isDead);
+
+        const success = this.player.useSkill(skillIndex, aliveEnemies, (target, damage, attacker) => {
+          const result = target.takeDamage(damage, attacker);
+          if (result && result.killed) {
+            this.onEnemyKilled(target);
+          }
+        });
+
+        if (success && this.skillCooldowns[skillIndex].time > 0) {
+          this.startCooldown(skillIndex);
+        }
+      }
+
+      startCooldown(index) {
+        this.skillCooldowns[index].ready = false;
+        const startTime = Date.now();
+        const duration = this.skillCooldowns[index].time;
+
+        const overlay = this.skillCooldownOverlays[index];
+        const text = this.skillCooldownTexts[index];
+        overlay.visible = true;
+        text.visible = true;
+
+        const updateCD = () => {
+          const elapsed = Date.now() - startTime;
+          const remaining = Math.max(0, duration - elapsed);
+
+          if (remaining <= 0) {
+            this.skillCooldowns[index].ready = true;
+            overlay.visible = false;
+            text.visible = false;
+            return;
+          }
+
+          text.setText(Math.ceil(remaining / 1000).toString());
+          const percentage = remaining / duration;
+          overlay.displayHeight = 52 * percentage;
+
+          this.time.delayedCall(100, updateCD);
+        };
+
+        updateCD();
+      }
+
+      handleEnemyAttack(player, damage, enemy) {
+        const isDead = player.takeDamage(damage);
+
+        if (isDead) {
+          this.gameOver(false);
+        }
+      }
+
+      onEnemyKilled(enemy) {
+        this.exp += enemy.exp;
+        this.gold += enemy.gold;
+        this.score += enemy.type === 'boss' ? 1000 : 100;
+
+        while (this.exp >= this.expToNextLevel) {
+          this.levelUp();
+        }
+
+        const aliveCount = this.enemies.filter(e => !e.isDead).length;
+        if (aliveCount === 0) {
+          this.levelComplete();
+        }
+      }
+
+      levelUp() {
+        this.exp -= this.expToNextLevel;
+        this.level++;
+        this.expToNextLevel = Math.floor(this.expToNextLevel * 1.5);
+
+        this.player.maxHealth += 20;
+        this.player.health = this.player.maxHealth;
+        this.player.maxMana += 10;
+        this.player.mana = this.player.maxMana;
+        this.player.attack += 5;
+        this.player.defense += 2;
+
+        const levelUpText = this.add.text(
+          this.player.x, this.player.y - 80, '升级!',
+          {
+            font: 'bold 48px Microsoft YaHei',
+            fill: '#ffcc00',
+            stroke: '#8b4513',
+            strokeThickness: 6
+          }
+        ).setOrigin(0.5);
+
+        this.tweens.add({
+          targets: levelUpText,
+          y: levelUpText.y - 100,
+          alpha: 0,
+          scale: 1.5,
+          duration: 1500,
+          onComplete: () => { levelUpText.destroy(); }
+        });
+
+        this.player.setTint(0xffff00);
+        this.time.delayedCall(500, () => {
+          this.player.clearTint();
+        });
+      }
+
+      updateUI() {
+        const healthPct = this.player.health / this.player.maxHealth;
+        this.healthBar.displayWidth = 246 * healthPct;
+        this.healthText.setText(
+          `${Math.ceil(this.player.health)}/${this.player.maxHealth}`
+        );
+
+        if (healthPct <= 0.25) {
+          this.healthBar.fillColor = 0xff0000;
+        } else if (healthPct <= 0.5) {
+          this.healthBar.fillColor = 0xffaa00;
+        } else {
+          this.healthBar.fillColor = 0x00ff00;
+        }
+
+        const manaPct = this.player.mana / this.player.maxMana;
+        this.manaBar.displayWidth = 246 * manaPct;
+
+        const expPct = this.exp / this.expToNextLevel;
+        this.expBar.displayWidth = 196 * expPct;
+
+        this.levelText.setText(`Lv.${this.level}`);
+        this.goldText.setText(`💰 ${this.gold}`);
+        this.scoreText.setText(`分数: ${this.score}`);
+      }
+
+      levelComplete() {
+        this.isPaused = true;
+
+        this.add.rectangle(
+          this.scale.width / 2, this.scale.height / 2,
+          this.scale.width, this.scale.height, 0x000000, 0.7
+        ).setScrollFactor(0);
+
+        this.add.text(
+          this.scale.width / 2, this.scale.height / 2 - 100,
+          '关卡完成!',
+          {
+            font: 'bold 64px Microsoft YaHei',
+            fill: '#ffcc00',
+            stroke: '#8b4513',
+            strokeThickness: 6
+          }
+        ).setOrigin(0.5).setScrollFactor(0);
+
+        this.add.text(
+          this.scale.width / 2, this.scale.height / 2,
+          `获得金币: ${this.gold}\n当前分数: ${this.score}`,
+          {
+            font: 'bold 28px Microsoft YaHei',
+            fill: '#ffffff',
+            align: 'center'
+          }
+        ).setOrigin(0.5).setScrollFactor(0);
+
+        const continueBtn = this.add.text(
+          this.scale.width / 2, this.scale.height / 2 + 100,
+          '点击重新开始',
+          {
+            font: 'bold 32px Microsoft YaHei',
+            fill: '#ffffff',
+            backgroundColor: '#4CAF50',
+            padding: { x: 30, y: 15 }
+          }
+        ).setOrigin(0.5).setScrollFactor(0).setInteractive();
+
+        continueBtn.on('pointerdown', () => {
+          this.scene.restart();
+        });
+      }
+
+      gameOver(win) {
+        this.isPaused = true;
+
+        this.add.rectangle(
+          this.scale.width / 2, this.scale.height / 2,
+          this.scale.width, this.scale.height, 0x000000, 0.8
+        ).setScrollFactor(0);
+
+        this.add.text(
+          this.scale.width / 2, this.scale.height / 2 - 100,
+          win ? '胜利!' : '游戏结束',
+          {
+            font: 'bold 64px Microsoft YaHei',
+            fill: win ? '#ffcc00' : '#ff4444',
+            stroke: '#000000',
+            strokeThickness: 6
+          }
+        ).setOrigin(0.5).setScrollFactor(0);
+
+        this.add.text(
+          this.scale.width / 2, this.scale.height / 2,
+          `最终分数: ${this.score}`,
+          {
+            font: 'bold 32px Microsoft YaHei',
+            fill: '#ffffff'
+          }
+        ).setOrigin(0.5).setScrollFactor(0);
+
+        const restartBtn = this.add.text(
+          this.scale.width / 2, this.scale.height / 2 + 80,
+          '重新开始',
+          {
+            font: 'bold 28px Microsoft YaHei',
+            fill: '#ffffff',
+            backgroundColor: '#2196F3',
+            padding: { x: 30, y: 15 }
+          }
+        ).setOrigin(0.5).setScrollFactor(0).setInteractive();
+
+        const menuBtn = this.add.text(
+          this.scale.width / 2, this.scale.height / 2 + 160,
+          '返回主菜单',
+          {
+            font: 'bold 24px Microsoft YaHei',
+            fill: '#ffffff',
+            backgroundColor: '#666666',
+            padding: { x: 25, y: 12 }
+          }
+        ).setOrigin(0.5).setScrollFactor(0).setInteractive();
+
+        restartBtn.on('pointerdown', () => {
+          this.scene.restart();
+        });
+
+        menuBtn.on('pointerdown', () => {
+          this.scene.start('MenuScene');
+        });
+      }
+
+      togglePause() {
+        this.isPaused = !this.isPaused;
+
+        if (this.isPaused) {
+          this.pauseOverlay = this.add.rectangle(
+            this.scale.width / 2, this.scale.height / 2,
+            this.scale.width, this.scale.height, 0x000000, 0.6
+          ).setScrollFactor(0);
+
+          this.pauseText = this.add.text(
+            this.scale.width / 2, this.scale.height / 2,
+            '游戏暂停\n按 ESC 继续',
+            {
+              font: 'bold 36px Microsoft YaHei',
+              fill: '#ffffff',
+              align: 'center'
+            }
+          ).setOrigin(0.5).setScrollFactor(0);
+        } else {
+          if (this.pauseOverlay) {
+            this.pauseOverlay.destroy();
+            this.pauseText.destroy();
+          }
+        }
+      }
+
+      update(time, delta) {
+        if (this.isPaused) {
+          if (Phaser.Input.Keyboard.JustDown(this.keys.ESC)) {
+            this.togglePause();
+          }
+          return;
+        }
+
+        this.updatePlayerInput();
+        this.updatePlayer();
+        this.updateEnemies(delta);
+        this.updateUI();
+
+        if (Phaser.Input.Keyboard.JustDown(this.keys.ESC)) {
+          this.togglePause();
+        }
+      }
+
+      updatePlayerInput() {
+        if (this.keys.left.isDown) {
+          this.player.move('left');
+        } else if (this.keys.right.isDown) {
+          this.player.move('right');
+        } else {
+          this.player.move('none');
+        }
+
+        if (Phaser.Input.Keyboard.JustDown(this.keys.space)) {
+          this.player.jump();
+        }
+
+        if (Phaser.Input.Keyboard.JustDown(this.keys.J)) {
+          this.handlePlayerAttack();
+        }
+
+        if (Phaser.Input.Keyboard.JustDown(this.keys.K)) {
+          this.handlePlayerSkill(1);
+        }
+
+        if (Phaser.Input.Keyboard.JustDown(this.keys.L)) {
+          this.handlePlayerSkill(2);
+        }
+
+        if (Phaser.Input.Keyboard.JustDown(this.keys.U)) {
+          this.handlePlayerSkill(3);
+        }
+      }
+
+      updatePlayer() {
+        this.player.update();
+      }
+
+      updateEnemies(delta) {
+        this.enemies.forEach(enemy => {
+          if (!enemy.isDead) {
+            enemy.updateAI(this.player, delta);
+          }
+        });
+      }
+    }
+
+    // ==================== 游戏配置 ====================
+    const config = {
+      type: Phaser.AUTO,
+      width: 1280,
+      height: 720,
+      parent: 'game-container',
+      pixelArt: true,
+      backgroundColor: '#1a1a2e',
+      physics: {
+        default: 'arcade',
+        arcade: {
+          gravity: { y: 800 },
+          debug: false
+        }
+      },
+      scene: [BootScene, PreloadScene, MenuScene, GameScene],
+      scale: {
+        mode: Phaser.Scale.FIT,
+        autoCenter: Phaser.Scale.CENTER_BOTH
+      }
+    };
+
+    // ==================== 启动游戏 ====================
+    const game = new Phaser.Game(config);
+  </script>
+</body>
+</html>
